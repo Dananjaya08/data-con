@@ -20,11 +20,11 @@ def detect_numeric_columns(df):
     for col in df.columns:
         if col not in ["Date", "Time", "Timestamp"]:
             try:
-                # Sample a few values to test if they can be converted to numeric
-                sample_data = df[col].dropna()
-                if len(sample_data) > 0:
-                    sample_size = min(10, len(sample_data))
-                    pd.to_numeric(sample_data.sample(sample_size), errors="raise")
+                # Convert to numeric and check if at least 80% of values are convertible
+                numeric_series = pd.to_numeric(df[col], errors='coerce')
+                non_null_count = len(df[col].dropna())
+                valid_ratio = numeric_series.notna().sum() / non_null_count if non_null_count else 0
+                if valid_ratio >= 0.8:  # At least 80% of non-null values are numeric
                     numeric_cols.append(col)
             except:
                 pass
@@ -155,12 +155,12 @@ def create_time_series_plot(df, selected_columns, chart_type="line"):
 
 def main():
     st.set_page_config(
-        page_title="CSV Time Series Visualizer",
+        page_title="Data Con",
         page_icon="📊",
         layout="wide"
     )
     
-    st.title("📊 CSV Time Series Visualizer")
+    st.title("📊 Data Con")
     st.write("Upload your CSV logging data and convert it into interactive time series graphs")
     
     # File upload section
@@ -178,9 +178,18 @@ def main():
             
             st.success(f"✅ File uploaded successfully! Shape: {df.shape[0]} rows × {df.shape[1]} columns")
             
-            # Show raw data preview
+            # Show raw data preview with safer display
             with st.expander("🔍 Preview Raw Data", expanded=False):
-                st.dataframe(df.head(10))
+                try:
+                    # Create a safe preview by converting problematic columns to string
+                    preview_df = df.head(10).copy()
+                    for col in preview_df.columns:
+                        preview_df[col] = preview_df[col].astype(str)
+                    st.dataframe(preview_df, width="stretch")
+                except Exception as e:
+                    st.warning(f"Preview display error: {str(e)}")
+                    st.text("Raw data preview (first 5 rows):")
+                    st.text(str(df.head(5)))
             
             # Process timestamps
             df = process_timestamp(df)
@@ -202,35 +211,34 @@ def main():
             # Column selection section
             st.header("📈 Select Data Columns and Chart Type")
             
-            col1, col2 = st.columns([3, 1])
+            # Initialize session state for column selection
+            if "selected_columns" not in st.session_state:
+                st.session_state.selected_columns = numeric_cols[:3] if len(numeric_cols) >= 3 else numeric_cols
             
-            with col1:
-                selected_columns = st.multiselect(
-                    "Choose columns to visualize:",
-                    options=numeric_cols,
-                    default=numeric_cols[:3] if len(numeric_cols) >= 3 else numeric_cols,
-                    help="Select one or more numeric columns to plot on the time series chart"
-                )
-                
-                # Chart type selection
-                chart_type = st.selectbox(
-                    "Choose chart type:",
-                    options=["line", "scatter", "bar", "area"],
-                    format_func=lambda x: {
-                        "line": "📈 Line Chart",
-                        "scatter": "⚫ Scatter Plot", 
-                        "bar": "📊 Bar Chart",
-                        "area": "📈 Area Chart"
-                    }[x],
-                    help="Select the type of chart to visualize your data"
-                )
+            # Make sure the selected columns are still valid (in case data changed)
+            valid_selections = [col for col in st.session_state.selected_columns if col in numeric_cols]
+            if len(valid_selections) != len(st.session_state.selected_columns):
+                st.session_state.selected_columns = valid_selections
+
+            selected_columns = st.multiselect(
+                "Choose columns to visualize:",
+                options=numeric_cols,
+                key="selected_columns",
+                help="Choose one or more columns. Type in the field to search sensor names.",
+            )
             
-            with col2:
-                st.write("**Available columns:**")
-                for col in numeric_cols:
-                    non_null_count = df[col].notna().sum()
-                    total_count = len(df)
-                    st.write(f"• {col} ({non_null_count}/{total_count} values)")
+            # Chart type selection
+            chart_type = st.selectbox(
+                "Choose chart type:",
+                options=["line", "scatter", "bar", "area"],
+                format_func=lambda x: {
+                    "line": "📈 Line Chart",
+                    "scatter": "⚫ Scatter Plot", 
+                    "bar": "📊 Bar Chart",
+                    "area": "📈 Area Chart"
+                }[x],
+                help="Select the type of chart to visualize your data"
+            )
             
             # Initialize variables
             filtered_df = df.copy()
@@ -566,115 +574,67 @@ def main():
                 fig = create_time_series_plot(plot_df, selected_columns, chart_type)
                 
                 if fig is not None:
-                    st.plotly_chart(fig, use_container_width=True)
+                    st.plotly_chart(fig, width="stretch")
                     
                     # Chart Export Options
                     with st.expander("📎 Export Chart", expanded=False):
-                        # Generate a hash of the figure to use as session state key
-                        fig_dict = fig.to_dict()
-                        fig_hash = hashlib.md5(json.dumps(fig_dict, sort_keys=True, default=str).encode()).hexdigest()[:8]
-                        
-                        # Initialize session state for exports
-                        if 'chart_exports' not in st.session_state:
-                            st.session_state.chart_exports = {}
-                        
-                        # Check if we already have exports for this figure
-                        exports_key = f"exports_{fig_hash}"
-                        if exports_key not in st.session_state.chart_exports:
-                            st.session_state.chart_exports[exports_key] = {}
-                        
-                        current_exports = st.session_state.chart_exports[exports_key]
                         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                         
-                        st.write("**Generate and download chart in different formats:**")
-                        st.info("💡 **Tip:** Plotly's chart toolbar (top-right) also provides PNG download. Use the buttons below for SVG and PDF formats.")
+                        st.write("**Download chart in different formats:**")
                         
-                        col1, col2, col3 = st.columns(3)
+                        # Export as HTML (interactive)
+                        st.subheader("📊 Interactive HTML Export")
+                        st.write("Save the chart as an interactive HTML file that can be opened in any web browser.")
+                        html_buffer = io.StringIO()
+                        fig.write_html(html_buffer, include_plotlyjs='cdn')
+                        st.download_button(
+                            label="📥 Download Interactive HTML",
+                            data=html_buffer.getvalue(),
+                            file_name=f"time_series_chart_{timestamp}.html",
+                            mime="text/html",
+                            help="Interactive chart that preserves zoom, pan, and hover functionality"
+                        )
                         
-                        with col1:
-                            # PNG Export
-                            if st.button("🖼️ Generate PNG", help="Generate PNG image for download"):
-                                try:
-                                    with st.spinner("Generating PNG..."):
-                                        img_bytes = fig.to_image(format="png", width=1200, height=600, scale=2)
-                                        current_exports['png'] = {
-                                            'data': img_bytes,
-                                            'filename': f"time_series_chart_{timestamp}.png"
-                                        }
-                                    st.success("✅ PNG generated successfully!")
-                                    st.rerun()
-                                except Exception as e:
-                                    st.error(f"❌ PNG generation failed: {str(e)}")
-                                    st.write("💡 **Troubleshooting:** Make sure kaleido is installed for image export.")
-                            
-                            # Show PNG download button if available
-                            if 'png' in current_exports:
-                                st.download_button(
-                                    label="📎 Download PNG",
-                                    data=current_exports['png']['data'],
-                                    file_name=current_exports['png']['filename'],
-                                    mime="image/png"
-                                )
+                        st.divider()
                         
-                        with col2:
-                            # SVG Export
-                            if st.button("🎨 Generate SVG", help="Generate scalable vector graphics for download"):
-                                try:
-                                    with st.spinner("Generating SVG..."):
-                                        svg_bytes = fig.to_image(format="svg", width=1200, height=600)
-                                        current_exports['svg'] = {
-                                            'data': svg_bytes,
-                                            'filename': f"time_series_chart_{timestamp}.svg"
-                                        }
-                                    st.success("✅ SVG generated successfully!")
-                                    st.rerun()
-                                except Exception as e:
-                                    st.error(f"❌ SVG generation failed: {str(e)}")
-                                    st.write("💡 **Troubleshooting:** Make sure kaleido is installed for image export.")
-                            
-                            # Show SVG download button if available
-                            if 'svg' in current_exports:
-                                st.download_button(
-                                    label="📎 Download SVG",
-                                    data=current_exports['svg']['data'],
-                                    file_name=current_exports['svg']['filename'],
-                                    mime="image/svg+xml"
-                                )
+                        # Export as JSON
+                        st.subheader("🔧 JSON Export")
+                        st.write("Export chart data and layout as JSON for use in other applications.")
+                        json_str = json.dumps(fig.to_dict(), indent=2, default=str)
+                        st.download_button(
+                            label="📥 Download JSON",
+                            data=json_str,
+                            file_name=f"time_series_chart_{timestamp}.json",
+                            mime="application/json",
+                            help="Chart configuration in JSON format"
+                        )
                         
-                        with col3:
-                            # PDF Export
-                            if st.button("📄 Generate PDF", help="Generate PDF document for download"):
-                                try:
-                                    with st.spinner("Generating PDF..."):
-                                        pdf_bytes = fig.to_image(format="pdf", width=1200, height=600)
-                                        current_exports['pdf'] = {
-                                            'data': pdf_bytes,
-                                            'filename': f"time_series_chart_{timestamp}.pdf"
-                                        }
-                                    st.success("✅ PDF generated successfully!")
-                                    st.rerun()
-                                except Exception as e:
-                                    st.error(f"❌ PDF generation failed: {str(e)}")
-                                    st.write("💡 **Troubleshooting:** Make sure kaleido is installed for image export.")
-                            
-                            # Show PDF download button if available
-                            if 'pdf' in current_exports:
-                                st.download_button(
-                                    label="📎 Download PDF",
-                                    data=current_exports['pdf']['data'],
-                                    file_name=current_exports['pdf']['filename'],
-                                    mime="application/pdf"
-                                )
+                        st.divider()
                         
-                        # Show available downloads summary
-                        if current_exports:
-                            available_formats = list(current_exports.keys())
-                            st.info(f"📁 Ready for download: {', '.join(format.upper() for format in available_formats)}")
+                        # Browser-based export instructions
+                        st.subheader("🖼️ PNG/PDF Export (Browser-Based)")
+                        st.info("💡 **Best way to export as PNG or PDF:**")
+                        st.markdown("""
+                        **For PNG (Screenshot):**
+                        1. Click the 📷 camera icon in the chart's toolbar (top-right corner)
+                        2. The PNG image will download automatically
+                        
+                        **For PDF (Print):**
+                        1. Use your browser's Print function (Ctrl+P or Cmd+P)
+                        2. Select "Save as PDF" as the printer
+                        3. Adjust the page layout and save
+                        
+                        **Alternative - Using Browser Screenshot:**
+                        - Right-click on the chart → "Save image as..." or take a screenshot
+                        """)
+                        
+                        st.divider()
                         
                         st.write("**Format Comparison:**")
-                        st.write("• **PNG**: High-quality raster image, good for presentations and documents")
-                        st.write("• **SVG**: Scalable vector graphics, perfect for web and print at any size")
-                        st.write("• **PDF**: Document format, ideal for reports and professional documentation")
+                        st.write("• **HTML**: Best option - Interactive, preserves all functionality")
+                        st.write("• **JSON**: For developers - Use chart data in other applications")
+                        st.write("• **PNG**: Use camera icon in chart toolbar - High-quality static image")
+                        st.write("• **PDF**: Use browser print function - Ideal for reports")
                     
                     # Show statistics
                     with st.expander("📊 Data Statistics", expanded=False):
@@ -821,16 +781,26 @@ def main():
                     
                     # Download processed data option
                     with st.expander("💾 Download Processed Data", expanded=False):
-                        csv_buffer = io.StringIO()
-                        processed_df = plot_df[["Timestamp"] + selected_columns].copy()
-                        processed_df.to_csv(csv_buffer, index=False)
-                        
-                        st.download_button(
-                            label="📥 Download as CSV",
-                            data=csv_buffer.getvalue(),
-                            file_name="processed_time_series_data.csv",
-                            mime="text/csv"
-                        )
+                        try:
+                            csv_buffer = io.StringIO()
+                            processed_df = plot_df[["Timestamp"] + selected_columns].copy()
+                            
+                            # Ensure all columns are properly formatted for CSV export
+                            for col in processed_df.columns:
+                                if processed_df[col].dtype == 'object':
+                                    processed_df[col] = processed_df[col].astype(str)
+                            
+                            processed_df.to_csv(csv_buffer, index=False)
+                            
+                            st.download_button(
+                                label="📥 Download as CSV",
+                                data=csv_buffer.getvalue(),
+                                file_name="processed_time_series_data.csv",
+                                mime="text/csv"
+                            )
+                        except Exception as e:
+                            st.error(f"Error preparing download: {str(e)}")
+                            st.info("Please try selecting different columns or check your data.")
             else:
                 st.info("👆 Please select at least one column to visualize the data.")
                 
